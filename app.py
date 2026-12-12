@@ -15,10 +15,18 @@ st.set_page_config(
 )
 
 # Load API Key
-load_dotenv()
+load_dotenv(".env")
+load_dotenv("chroma_db/.env")
+
 api_key = os.getenv("GEMINI_API_KEY")
 if not api_key:
-    st.error("GEMINI_API_KEY not found! Please check your .env file.")
+    try:
+        api_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        api_key = None
+
+if not api_key:
+    st.error("GEMINI_API_KEY not found! Please check your .env file or Streamlit Secrets.")
     st.stop()
 
 client = genai.Client(api_key=api_key)
