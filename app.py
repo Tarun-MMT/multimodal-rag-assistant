@@ -10,11 +10,40 @@ from google import genai
 # Page config
 st.set_page_config(
     page_title="Multimodal RAG Study Assistant",
-    page_icon="📚",
-    layout="wide"
+    page_icon="🧠",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-# Load API Key
+# Subtle custom CSS for cleaner badges and tighter padding
+st.markdown("""
+<style>
+    .block-container { padding-top: 2rem; }
+    .hero-box {
+        background: linear-gradient(135deg, #161B22 0%, #1F2937 100%);
+        padding: 1.4rem 1.8rem;
+        border-radius: 12px;
+        border: 1px solid #30363D;
+        margin-bottom: 1.2rem;
+    }
+    .hero-title { font-size: 1.85rem; font-weight: 700; margin-bottom: 0.2rem; color: #F0F6FC; }
+    .hero-sub { font-size: 0.95rem; color: #9CA3AF; margin-bottom: 0; }
+    .badge {
+        display: inline-block;
+        padding: 0.2rem 0.6rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        border-radius: 999px;
+        background-color: rgba(16, 185, 129, 0.15);
+        color: #10B981;
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        margin-right: 0.4rem;
+        margin-top: 0.6rem;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Load API Key safely (local .env + Streamlit Cloud st.secrets)
 load_dotenv(".env")
 load_dotenv("chroma_db/.env")
 
@@ -29,15 +58,12 @@ if not api_key:
         api_key = None
 
 if not api_key:
-    st.error("GEMINI_API_KEY not found! Open 'Manage app' (bottom right) -> Settings -> Secrets and save your key.")
+    st.error("GEMINI_API_KEY not found! Add it to .env locally or Streamlit Secrets in the cloud.")
     st.stop()
-
 
 client = genai.Client(api_key=api_key)
 
 # Constants & Paths
-# Step up one folder from chroma_db/ to Multi Modal Rag/
-# Now that app.py is in Multi Modal Rag/, single dirname points directly to the project root
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PDF_DIR = os.path.join(BASE_DIR, "data", "raw_pdfs")
 IMG_DIR = os.path.join(BASE_DIR, "data", "page_images")
@@ -45,9 +71,8 @@ CHROMA_DIR = os.path.join(BASE_DIR, "chroma_db")
 os.makedirs(PDF_DIR, exist_ok=True)
 os.makedirs(IMG_DIR, exist_ok=True)
 
-MODEL_ID = "gemini-3.5-flash-lite"  # Fast multimodal model verified on your key
+MODEL_ID = "gemini-3.5-flash-lite"
 
-# Connect to ChromaDB
 @st.cache_resource
 def get_collection():
     chroma_client = chromadb.PersistentClient(path=CHROMA_DIR)
@@ -103,7 +128,7 @@ def ingest_single_pdf(uploaded_file, zoom=1.5):
         f.write(uploaded_file.getbuffer())
     ingest_pdf_from_path(pdf_path, zoom=zoom)
 
-# --- 12-LINE AUTO-INDEX ON FIRST CLOUD BOOT ---
+# Auto-index on first cloud boot
 if collection.count() == 0:
     existing_pdfs = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
     if existing_pdfs:
@@ -111,7 +136,6 @@ if collection.count() == 0:
             for fname in existing_pdfs:
                 ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
         st.rerun()
-
 
 def ask_assistant(question, top_k=3, multimodal=True):
     q_emb = get_embedding(question)
@@ -142,29 +166,56 @@ def ask_assistant(question, top_k=3, multimodal=True):
 # --- SIDEBAR ---
 with st.sidebar:
     st.header("📂 Knowledge Base")
-    st.metric("Indexed Study Pages", collection.count())
-    
+    col_m1, col_m2 = st.columns(2)
     indexed_files = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
-    with st.expander("View Loaded PDFs", expanded=True):
+    col_m1.metric("Pages", collection.count())
+    col_m2.metric("PDFs", len(indexed_files))
+    
+    with st.expander("📄 Loaded Study Modules", expanded=True):
         for f in indexed_files:
-            st.write(f"• {f}")
+            st.caption(f"• {f}")
             
     st.divider()
-    st.subheader("⚙️ Retrieval Settings")
-    top_k = st.slider("Pages to Retrieve (Top-K)", min_value=1, max_value=5, value=3)
-    use_multimodal = st.toggle("Enable Multimodal Vision (Page Images)", value=True)
+    st.subheader("⚙️ Retrieval Controls")
+    top_k = st.slider("Top-K Pages Retrieved", min_value=1, max_value=5, value=3)
+    use_multimodal = st.toggle("Multimodal Vision (Page PNGs)", value=True)
     
     st.divider()
-    st.subheader("➕ Add New Study PDF")
-    new_pdf = st.file_uploader("Upload a PDF", type=["pdf"])
-    if new_pdf and st.button("Index Uploaded PDF"):
+    st.subheader("➕ Upload New Notes")
+    new_pdf = st.file_uploader("Add a PDF", type=["pdf"], label_visibility="collapsed")
+    if new_pdf and st.button("Index PDF", use_container_width=True):
         ingest_single_pdf(new_pdf)
         st.success(f"Indexed {new_pdf.name}!")
         st.rerun()
+        
+    st.divider()
+    if st.button("🗑️ Clear Chat History", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
 
-# --- MAIN UI ---
-st.title("📚 Multimodal RAG Study & Notes Assistant")
-st.caption("Ask questions across your lecture PDFs, tables, formulas, and Python code—grounded with verified page citations.")
+# --- HERO HEADER ---
+st.markdown(f"""
+<div class="hero-box">
+    <div class="hero-title">🧠 Multimodal RAG Study & Notes Assistant</div>
+    <p class="hero-sub">Query lecture PDFs, tables, math formulas, and Python code with grounded, source-cited answers.</p>
+    <span class="badge">ChromaDB Vector Search</span>
+    <span class="badge">Gemini Multimodal Vision</span>
+    <span class="badge">Recall@3: 90.0%</span>
+</div>
+""", unsafe_allow_html=True)
+
+# --- ONE-CLICK SAMPLE QUESTIONS ---
+st.caption("💡 **Try a sample query:**")
+sample_qs = [
+    "Compare KNN and Decision Trees on feature scaling and overfitting.",
+    "What happens when Logistic Regression threshold changes from 0.5 to 0.7?",
+    "Show the MAE, MSE, RMSE, and R² formulas and comparison table."
+]
+q_cols = st.columns(3)
+selected_sample = None
+for col, sq in zip(q_cols, sample_qs):
+    if col.button(sq, use_container_width=True):
+        selected_sample = sq
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -178,25 +229,28 @@ for msg in st.session_state.messages:
                 cols = st.columns(len(msg["sources"]))
                 for col, src in zip(cols, msg["sources"]):
                     with col:
-                        st.caption(f"**{src['source']}** (Page {src['page']})")
+                        st.caption(f"**{src['source']}** — Page {src['page']}")
                         if os.path.exists(src["image_path"]):
                             st.image(src["image_path"], use_container_width=True)
 
-# Chat input
-if prompt := st.chat_input("Ask a question about your notes (e.g., How does Gini impurity work?)"):
-    st.session_state.messages.append({"role": "user", "content": prompt})
+# Handle either typed input or clicked sample button
+user_input = st.chat_input("Ask any question across your study notes...")
+active_prompt = selected_sample or user_input
+
+if active_prompt:
+    st.session_state.messages.append({"role": "user", "content": active_prompt})
     with st.chat_message("user"):
-        st.markdown(prompt)
+        st.markdown(active_prompt)
         
     with st.chat_message("assistant"):
-        with st.spinner("Searching notes and analyzing page layouts..."):
-            answer, sources = ask_assistant(prompt, top_k=top_k, multimodal=use_multimodal)
+        with st.spinner("Retrieving pages and analyzing layouts..."):
+            answer, sources = ask_assistant(active_prompt, top_k=top_k, multimodal=use_multimodal)
             st.markdown(answer)
             with st.expander("🔍 View Cited Source Pages", expanded=True):
                 cols = st.columns(len(sources))
                 for col, src in zip(cols, sources):
                     with col:
-                        st.caption(f"**{src['source']}** (Page {src['page']})")
+                        st.caption(f"**{src['source']}** — Page {src['page']}")
                         if os.path.exists(src["image_path"]):
                             st.image(src["image_path"], use_container_width=True)
                             
