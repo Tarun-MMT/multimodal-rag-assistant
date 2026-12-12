@@ -50,12 +50,8 @@ def get_embedding(text):
     )
     return response.embeddings[0].values
 
-def ingest_single_pdf(uploaded_file, zoom=1.5):
-    pdf_name = uploaded_file.name
-    pdf_path = os.path.join(PDF_DIR, pdf_name)
-    with open(pdf_path, "wb") as f:
-        f.write(uploaded_file.getbuffer())
-        
+def ingest_pdf_from_path(pdf_path, zoom=1.5):
+    pdf_name = os.path.basename(pdf_path)
     doc = fitz.open(pdf_path)
     clean_prefix = os.path.splitext(pdf_name)[0].replace(" ", "_")
     progress = st.sidebar.progress(0, text=f"Indexing {pdf_name}...")
@@ -85,9 +81,25 @@ def ingest_single_pdf(uploaded_file, zoom=1.5):
                 "image_path": img_path
             }]
         )
-        time.sleep(0.3)
+        time.sleep(0.35)
         progress.progress((page_num + 1) / len(doc))
     progress.empty()
+
+def ingest_single_pdf(uploaded_file, zoom=1.5):
+    pdf_path = os.path.join(PDF_DIR, uploaded_file.name)
+    with open(pdf_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    ingest_pdf_from_path(pdf_path, zoom=zoom)
+
+# --- 12-LINE AUTO-INDEX ON FIRST CLOUD BOOT ---
+if collection.count() == 0:
+    existing_pdfs = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
+    if existing_pdfs:
+        with st.spinner("First-time cloud setup: indexing study PDFs (~40s)..."):
+            for fname in existing_pdfs:
+                ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
+        st.rerun()
+
 
 def ask_assistant(question, top_k=3, multimodal=True):
     q_emb = get_embedding(question)
