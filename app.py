@@ -21,13 +21,18 @@ load_dotenv("chroma_db/.env")
 api_key = os.getenv("GEMINI_API_KEY")
 if not api_key:
     try:
-        api_key = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        api_key = None
+        # Handle exact match OR accidental trailing space in key name
+        for k, v in st.secrets.items():
+            if k.strip() == "GEMINI_API_KEY":
+                api_key = str(v).strip()
+                break
+    except Exception as e:
+        st.warning(f"Secrets read debug: {e}")
 
 if not api_key:
-    st.error("GEMINI_API_KEY not found! Please check your .env file or Streamlit Secrets.")
+    st.error(f"GEMINI_API_KEY not found! Keys detected in st.secrets: {list(st.secrets.keys())}")
     st.stop()
+
 
 client = genai.Client(api_key=api_key)
 
