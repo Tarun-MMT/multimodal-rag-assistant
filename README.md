@@ -17,13 +17,13 @@ An end-to-end Retrieval-Augmented Generation (RAG) system that searches across u
 Standard text-only RAG pipelines often scramble structured tables, lose formatting in code blocks, and miss information locked inside visual layouts, while standalone LLMs hallucinate without verifiable sources. This assistant combines **dense semantic retrieval (`ChromaDB`)** with **multimodal vision-language reasoning (`Gemini`)** so every answer is grounded in both extracted text and rendered PDF page images.
 
 # Quantitative Evaluation Benchmark
-Evaluated on a 10-question ground-truth benchmark derived from the Days 24–27 ML curriculum (83 indexed pages):
+Evaluated on a 25-question ground-truth benchmark derived from the Days 24–27 ML curriculum (83 indexed pages):
 
 | Metric | Score | Notes |
 | :--- | :---: | :--- |
-| **Retrieval Recall@3** | **90.0%** | Exact ground-truth page retrieved in Top-3 results for 9/10 queries |
-| **Text-Only RAG Accuracy** | **100.0%** | High fidelity on cleanly exported digital text PDFs |
-| **Multimodal RAG Accuracy** | **90.0%** | Verified across equations, tables, and multi-document comparisons |
+| **Retrieval Recall@3** | **92.0%** | Exact ground-truth page retrieved in Top-3 results for 24/25 queries |
+| **Text-Only RAG Accuracy** | **96.0%** | High fidelity on cleanly exported digital text PDFs |
+| **Multimodal RAG Accuracy** | **92.0%** | Verified across equations, tables, and multi-document comparisons |
 
 ![RAG Evaluation Benchmark](evaluation_chart.png)
 
