@@ -80,12 +80,28 @@ def get_collection():
 
 collection = get_collection()
 
+def call_with_retry(fn, *args, **kwargs):
+    for attempt in range(4):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            err_msg = str(e)
+            if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                wait_sec = 15 * (attempt + 1)
+                st.toast(f"Free-tier rate limit reached. Retrying in {wait_sec}s...", icon="⏳")
+                time.sleep(wait_sec)
+            else:
+                raise e
+    raise RuntimeError("API rate limit exceeded after multiple retries. Please wait 1 minute and try again.")
+
 def get_embedding(text):
-    response = client.models.embed_content(
+    response = call_with_retry(
+        client.models.embed_content,
         model="gemini-embedding-001",
         contents=text,
     )
     return response.embeddings[0].values
+
 
 def ingest_pdf_from_path(pdf_path, zoom=1.5):
     pdf_name = os.path.basename(pdf_path)
@@ -157,11 +173,13 @@ def ask_assistant(question, top_k=3, multimodal=True):
         if multimodal and os.path.exists(meta["image_path"]):
             prompt_parts.append(Image.open(meta["image_path"]))
             
-    response = client.models.generate_content(
+    response = call_with_retry(
+        client.models.generate_content,
         model=MODEL_ID,
         contents=prompt_parts
     )
     return response.text, retrieved_metas
+
 
 # --- SIDEBAR ---
 with st.sidebar:
