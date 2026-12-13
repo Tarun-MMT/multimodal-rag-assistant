@@ -2,8 +2,6 @@
 
 An end-to-end Retrieval-Augmented Generation (RAG) system that searches across unstructured study materials—including lecture PDFs, structured tables, math formulas, and Python code blocks—and generates grounded answers with verifiable page citations and visual page previews.
 
-# Multimodal RAG Study & Notes Assistant
-
 **Live Interactive Demo:** [Launch App on Streamlit Community Cloud](https://multimodal-rag-assistant-kbxn9lm28kuan3bhgptaut.streamlit.app/)
 
 # Live Application Preview
@@ -40,13 +38,11 @@ Evaluated on a 10-question ground-truth benchmark derived from the Days 24–27 
 # How to Run & Verify Locally
 
 ## 1. Clone the Repository
-```bash
 git clone https://github.com/Tarun-MMT
 cd multimodal-rag-assistant.git
 ```
 
 ## 2. Install Dependencies
-```bash
 pip install -r requirements.txt
 ```
 
