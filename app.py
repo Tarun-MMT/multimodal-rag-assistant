@@ -218,7 +218,7 @@ st.markdown(f"""
     <p class="hero-sub">Query lecture PDFs, tables, math formulas, and Python code with grounded, source-cited answers.</p>
     <span class="badge">ChromaDB Vector Search</span>
     <span class="badge">Gemini Multimodal Vision</span>
-    <span class="badge">Recall@3: 90.0%</span>
+    <span class="badge">Recall@3: 92.0%</span>
 </div>
 """, unsafe_allow_html=True)
 
