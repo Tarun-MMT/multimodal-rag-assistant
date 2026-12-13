@@ -2,7 +2,7 @@
 
 An end-to-end Retrieval-Augmented Generation (RAG) system that searches across unstructured study materials—including lecture PDFs, structured tables, math formulas, and Python code blocks—and generates grounded answers with verifiable page citations and visual page previews.
 
-**Live Interactive Demo:** [Launch App on Streamlit Community Cloud](https://multimodal-rag-assistant-kbxn9lm28kuan3bhgptaut.streamlit.app/)
+**Live Interactive Demo:** [Launch App on Streamlit Community Cloud](https://multimodal-rag-assistant-tarunaiml.streamlit.app/)
 
 # Live Application Preview
 
