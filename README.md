@@ -12,6 +12,9 @@ An end-to-end Retrieval-Augmented Generation (RAG) system that searches across u
 ## Verifiable Source Citations & Rendered Page Previews
 ![Cited Source Pages Preview](demo_citations.png)
 
+### Anti-Hallucination Guardrail (Out-of-Scope Query Refusal)
+![Anti-Hallucination Guardrail Test](demo_guardrail.png)
+
 
 # Problem & Motivation
 Standard text-only RAG pipelines often scramble structured tables, lose formatting in code blocks, and miss information locked inside visual layouts, while standalone LLMs hallucinate without verifiable sources. This assistant combines **dense semantic retrieval (`ChromaDB`)** with **multimodal vision-language reasoning (`Gemini`)** so every answer is grounded in both extracted text and rendered PDF page images.
