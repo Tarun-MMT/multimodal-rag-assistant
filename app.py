@@ -1,5 +1,6 @@
 import os
 import time
+import re 
 import fitz  # PyMuPDF
 import chromadb
 import streamlit as st
@@ -76,23 +77,27 @@ MODEL_ID = "gemini-3.5-flash-lite"
 @st.cache_resource
 def get_collection():
     chroma_client = chromadb.PersistentClient(path=CHROMA_DIR)
-    return chroma_client.get_or_create_collection(name="study_notes")
+    return chroma_client.get_or_create_collection(
+        name="study_notes",
+        metadata={"hnsw:space": "cosine"}
+    )
 
 collection = get_collection()
 
 def call_with_retry(fn, *args, **kwargs):
-    for attempt in range(4):
+    for attempt in range(5):
         try:
             return fn(*args, **kwargs)
         except Exception as e:
-            err_msg = str(e)
-            if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+            err_str = str(e)
+            if any(code in err_str for code in ["429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE"]):
                 wait_sec = 15 * (attempt + 1)
-                st.toast(f"Free-tier rate limit reached. Retrying in {wait_sec}s...", icon="⏳")
+                print(f"Transient API error ({err_str[:40]}...). Waiting {wait_sec}s before retry {attempt + 1}/5...")
                 time.sleep(wait_sec)
             else:
                 raise e
-    raise RuntimeError("API rate limit exceeded after multiple retries. Please wait 1 minute and try again.")
+    raise RuntimeError("Exceeded max retries for transient API errors (429/503).")
+
 
 def get_embedding(text):
     response = call_with_retry(
@@ -102,47 +107,95 @@ def get_embedding(text):
     )
     return response.embeddings[0].values
 
+def describe_visual_page(img_path: str, pdf_name: str, page_num: int) -> str:
+    """Use Gemini Vision to extract OCR text, math formulas, and diagram details from scanned/visual pages."""
+    prompt = (
+        "You are indexing a scanned or diagram-heavy study note page for semantic search. "
+        "Extract ALL visible text verbatim, transcribe any mathematical formulas or tables, "
+        "and concisely describe any charts, diagrams, or code shown on this page. "
+        "Output plain, information-dense text suitable for vector search indexing."
+    )
+    with Image.open(img_path) as img:
+        response = call_with_retry(
+            client.models.generate_content,
+            model=MODEL_ID,
+            contents=[prompt, img]
+        )
+    extracted = (response.text or "").strip()
+    if extracted:
+        return f"[Visual/Scanned Page Content — {pdf_name}, Page {page_num}]\n{extracted}"
+    return f"[Visual diagram or scanned content from {pdf_name}, Page {page_num}]"
 
-def ingest_pdf_from_path(pdf_path, zoom=1.5):
+
+def ingest_pdf_from_path(pdf_path, dpi=150) -> bool:
     pdf_name = os.path.basename(pdf_path)
-    doc = fitz.open(pdf_path)
+    try:
+        doc = fitz.open(pdf_path)
+    except Exception as e:
+        st.error(f"❌ Failed to open '{pdf_name}': File appears corrupted or unreadable ({e}).")
+        return False
+
+    if doc.is_encrypted:
+        doc.close()
+        st.error(f"🔒 '{pdf_name}' is password-protected. Please upload an unlocked PDF.")
+        return False
+
+    if len(doc) == 0:
+        doc.close()
+        st.warning(f"⚠️ '{pdf_name}' contains 0 pages and was skipped.")
+        return False
+
     clean_prefix = os.path.splitext(pdf_name)[0].replace(" ", "_")
     progress = st.sidebar.progress(0, text=f"Indexing {pdf_name}...")
     
-    for page_num in range(len(doc)):
-        page = doc[page_num]
-        text = page.get_text("text").strip()
-        
-        mat = fitz.Matrix(zoom, zoom)
-        pix = page.get_pixmap(matrix=mat)
-        img_filename = f"{clean_prefix}_page_{page_num + 1}.png"
-        img_path = os.path.join(IMG_DIR, img_filename)
-        pix.save(img_path)
-        
-        if not text:
-            text = f"[Visual diagram or scanned content from {pdf_name}, Page {page_num + 1}]"
+    try:
+        for page_num in range(len(doc)):
+            page = doc[page_num]
+            text = page.get_text("text").strip()
             
-        doc_id = f"{clean_prefix}_p{page_num + 1}"
-        emb = get_embedding(text)
-        collection.upsert(
-            ids=[doc_id],
-            embeddings=[emb],
-            documents=[text],
-            metadatas=[{
-                "source": pdf_name,
-                "page": page_num + 1,
-                "image_path": img_path
-            }]
-        )
-        time.sleep(0.35)
-        progress.progress((page_num + 1) / len(doc))
-    progress.empty()
+            pix = page.get_pixmap(dpi=dpi)
+            img_filename = f"{clean_prefix}_page_{page_num + 1}.png"
+            img_path = os.path.join(IMG_DIR, img_filename)
+            pix.save(img_path)
+            
+            has_images = len(page.get_images(full=True)) > 0
+            if len(text) < 25 or has_images:
+                visual_summary = describe_visual_page(img_path, pdf_name, page_num + 1)
+                text = f"{text}\n\n{visual_summary}".strip()
+                time.sleep(0.5)
+                
+            doc_id = f"{clean_prefix}_p{page_num + 1}"
+            emb = get_embedding(text)
+            collection.upsert(
+                ids=[doc_id],
+                embeddings=[emb],
+                documents=[text],
+                metadatas=[{
+                    "source": pdf_name,
+                    "page": page_num + 1,
+                    "image_path": img_path
+                }]
+            )
+            time.sleep(0.35)
+            progress.progress((page_num + 1) / len(doc))
+    except Exception as e:
+        st.error(f"❌ Error while processing '{pdf_name}' (Page {page_num + 1}): {e}")
+        return False
+    finally:
+        progress.empty()
+        doc.close()
+    return True
 
-def ingest_single_pdf(uploaded_file, zoom=1.5):
+def ingest_single_pdf(uploaded_file, dpi=150) -> bool:
     pdf_path = os.path.join(PDF_DIR, uploaded_file.name)
     with open(pdf_path, "wb") as f:
         f.write(uploaded_file.getbuffer())
-    ingest_pdf_from_path(pdf_path, zoom=zoom)
+
+    success = ingest_pdf_from_path(pdf_path, dpi=dpi)
+    if not success and os.path.exists(pdf_path):
+        os.remove(pdf_path)  # Remove corrupted/encrypted/empty PDF so it doesn't clutter the sidebar
+    return success
+
 
 # Auto-index on first cloud boot
 if collection.count() == 0:
@@ -180,6 +233,48 @@ def ask_assistant(question, top_k=3, multimodal=True):
     )
     return response.text, retrieved_metas
 
+def verify_citations(predicted: str, retrieved_docs: list[dict]) -> dict:
+    """Verify inline PDF/page citations against retrieved context."""
+    valid_sources = set()
+    for doc in retrieved_docs:
+        meta = doc.get("metadata", doc)  # Works for both flat metas and nested doc dicts
+        src = str(meta.get("source", "")).strip().lower()
+        page = int(meta.get("page", -1))
+        if src and page > 0:
+            valid_sources.add((src, page))
+
+       # Matches [file.pdf, Page 3], (file.pdf, p. 3), [Source: file.pdf | Page 3], etc.
+    pattern = re.compile(
+        r"([^\[\]\(\)\n]+?\.pdf)\s*[,|\-:]?\s*(?:page|pg\.?|p\.?)\s*(\d+)",
+        flags=re.IGNORECASE,
+    )
+    matches = pattern.findall(predicted)
+
+
+    if not matches:
+        return {
+            "total_citations": 0,
+            "verified_citations": 0,
+            "unverified": [],
+            "is_valid": False,
+        }
+
+    verified = 0
+    unverified = []
+    for raw_file, raw_page in matches:
+        pair = (raw_file.strip().lower(), int(raw_page))
+        if pair in valid_sources:
+            verified += 1
+        else:
+            unverified.append(f"{raw_file.strip()} (Page {raw_page})")
+
+    return {
+        "total_citations": len(matches),
+        "verified_citations": verified,
+        "unverified": unverified,
+        "is_valid": verified == len(matches),
+    }
+
 
 # --- SIDEBAR ---
 with st.sidebar:
@@ -202,15 +297,23 @@ with st.sidebar:
     st.subheader("➕ Upload New Notes")
     new_pdf = st.file_uploader("Add a PDF", type=["pdf"], label_visibility="collapsed")
     if new_pdf and st.button("Index PDF", use_container_width=True):
-        ingest_single_pdf(new_pdf)
-        st.success(f"Indexed {new_pdf.name}!")
-        st.rerun()
+        already_exists = os.path.exists(os.path.join(PDF_DIR, new_pdf.name))
+        if ingest_single_pdf(new_pdf):
+            if already_exists:
+                st.info(f"Updated existing index for '{new_pdf.name}' (duplicates prevented via upsert).")
+            else:
+                st.success(f"Indexed '{new_pdf.name}'!")
+            time.sleep(1)
+            st.rerun()
+
+
         
     st.divider()
     if st.button("🗑️ Clear Chat History", use_container_width=True):
         st.session_state.messages = []
         st.rerun()
 
+# --- HERO HEADER ---
 # --- HERO HEADER ---
 st.markdown(f"""
 <div class="hero-box">
@@ -242,6 +345,21 @@ if "messages" not in st.session_state:
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
+        if "cit_status" in msg and msg["cit_status"]:
+            cs = msg["cit_status"]
+            if cs["total_citations"] > 0:
+                if cs["is_valid"]:
+                    st.caption(
+                        f"✅ Verified {cs['verified_citations']}/{cs['total_citations']} "
+                        "citation(s) against retrieved PDF pages"
+                    )
+                else:
+                    st.warning(
+                        f"⚠️ Citation check: {cs['verified_citations']}/{cs['total_citations']} verified. "
+                        f"Unmatched: {', '.join(cs['unverified'])}"
+                    )
+            else:
+                st.caption("ℹ️ No explicit `(file.pdf, Page X)` citations detected in response.")
         if "sources" in msg and msg["sources"]:
             with st.expander("🔍 View Cited Source Pages"):
                 cols = st.columns(len(msg["sources"]))
@@ -264,6 +382,23 @@ if active_prompt:
         with st.spinner("Retrieving pages and analyzing layouts..."):
             answer, sources = ask_assistant(active_prompt, top_k=top_k, multimodal=use_multimodal)
             st.markdown(answer)
+
+            # Automated Citation Verification Check
+            cit_status = verify_citations(answer, sources)
+            if cit_status["total_citations"] > 0:
+                if cit_status["is_valid"]:
+                    st.caption(
+                        f"✅ Verified {cit_status['verified_citations']}/{cit_status['total_citations']} "
+                        "citation(s) against retrieved PDF pages"
+                    )
+                else:
+                    st.warning(
+                        f"⚠️ Citation check: {cit_status['verified_citations']}/{cit_status['total_citations']} verified. "
+                        f"Unmatched: {', '.join(cit_status['unverified'])}"
+                    )
+            else:
+                st.caption("ℹ️ No explicit `(file.pdf, Page X)` citations detected in response.")
+
             with st.expander("🔍 View Cited Source Pages", expanded=True):
                 cols = st.columns(len(sources))
                 for col, src in zip(cols, sources):
@@ -275,5 +410,7 @@ if active_prompt:
     st.session_state.messages.append({
         "role": "assistant",
         "content": answer,
-        "sources": sources
+        "sources": sources,
+        "cit_status": cit_status
     })
+
