@@ -1,4 +1,5 @@
 import os
+import hashlib
 import time
 import re 
 import fitz  # PyMuPDF
@@ -144,7 +145,8 @@ def ingest_pdf_from_path(pdf_path, dpi=150) -> bool:
         doc.close()
         st.warning(f"⚠️ '{pdf_name}' contains 0 pages and was skipped.")
         return False
-
+    with open(pdf_path, "rb") as f_bytes:
+        file_hash = hashlib.sha256(f_bytes.read()).hexdigest()[:8]
     clean_prefix = os.path.splitext(pdf_name)[0].replace(" ", "_")
     progress = st.sidebar.progress(0, text=f"Indexing {pdf_name}...")
     
@@ -158,13 +160,14 @@ def ingest_pdf_from_path(pdf_path, dpi=150) -> bool:
             img_path = os.path.join(IMG_DIR, img_filename)
             pix.save(img_path)
             
-            has_images = len(page.get_images(full=True)) > 0
-            if len(text) < 25 or has_images:
+            has_raster_images = len(page.get_images(full=True)) > 0
+            has_vector_diagrams = len(page.get_drawings()) > 15
+            if len(text) < 80 or has_raster_images or has_vector_diagrams:
                 visual_summary = describe_visual_page(img_path, pdf_name, page_num + 1)
                 text = f"{text}\n\n{visual_summary}".strip()
                 time.sleep(0.5)
                 
-            doc_id = f"{clean_prefix}_p{page_num + 1}"
+            doc_id = f"{clean_prefix}_{file_hash}_p{page_num + 1}"
             emb = get_embedding(text)
             collection.upsert(
                 ids=[doc_id],
@@ -197,14 +200,20 @@ def ingest_single_pdf(uploaded_file, dpi=150) -> bool:
     return success
 
 
-# Auto-index on first cloud boot
-if collection.count() == 0:
-    existing_pdfs = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
-    if existing_pdfs:
-        with st.spinner("First-time cloud setup: indexing study PDFs (~40s)..."):
-            for fname in existing_pdfs:
+# Auto-index any unindexed PDFs in PDF_DIR without re-indexing existing ones
+all_pdfs = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
+if all_pdfs:
+    existing_meta = collection.get(include=["metadatas"])
+    indexed_sources = {
+        m["source"] for m in existing_meta.get("metadatas", []) if m and "source" in m
+    }
+    unindexed_pdfs = [f for f in all_pdfs if f not in indexed_sources]
+    if unindexed_pdfs:
+        with st.spinner(f"Indexing {len(unindexed_pdfs)} new PDF(s)..."):
+            for fname in unindexed_pdfs:
                 ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
         st.rerun()
+
 
 def ask_assistant(question, top_k=3, multimodal=True):
     q_emb = get_embedding(question)
@@ -216,40 +225,85 @@ def ask_assistant(question, top_k=3, multimodal=True):
     mode_desc = "text AND page images" if multimodal else "extracted text ONLY"
     prompt_parts = [
         f"You are an AI Study Assistant. Answer the student's question using ONLY the provided study note pages ({mode_desc}). "
-        "Cite your sources inline like [Filename, Page X]. "
+        "ALWAYS cite your sources inline using the exact PDF filename like [Filename.pdf, Page X]. "
         "If the answer is not present in the provided notes, state clearly that you cannot find it in the uploaded materials.\n\n"
         f"Student Question: {question}\n\nRetrieved Context:\n"
     ]
     
+    enriched_metas = []
     for text, meta in zip(retrieved_texts, retrieved_metas):
         prompt_parts.append(f"--- Source: {meta['source']} | Page {meta['page']} ---\n{text}\n")
         if multimodal and os.path.exists(meta["image_path"]):
             prompt_parts.append(Image.open(meta["image_path"]))
+        enriched_metas.append({**meta, "text": text})
             
     response = call_with_retry(
         client.models.generate_content,
         model=MODEL_ID,
         contents=prompt_parts
     )
-    return response.text, retrieved_metas
+    return response.text, enriched_metas
 
 def verify_citations(predicted: str, retrieved_docs: list[dict]) -> dict:
-    """Verify inline PDF/page citations against retrieved context."""
+    """Verify inline PDF/page citations against retrieved metadata AND lexical claim support."""
     valid_sources = set()
+    page_text_map = {}
     for doc in retrieved_docs:
-        meta = doc.get("metadata", doc)  # Works for both flat metas and nested doc dicts
+        meta = doc.get("metadata", doc)
         src = str(meta.get("source", "")).strip().lower()
         page = int(meta.get("page", -1))
+        txt = str(doc.get("text", doc.get("document", ""))).lower()
         if src and page > 0:
             valid_sources.add((src, page))
+            page_text_map[(src, page)] = txt
 
-       # Matches [file.pdf, Page 3], (file.pdf, p. 3), [Source: file.pdf | Page 3], etc.
     pattern = re.compile(
-        r"([^\[\]\(\)\n]+?\.pdf)\s*[,|\-:]?\s*(?:page|pg\.?|p\.?)\s*(\d+)",
+        r"([A-Za-z0-9][^\[\]\n]*?\.pdf)\s*[,|\-:]?\s*(?:page|pg\.?|p\.?)\s*(\d+)",
         flags=re.IGNORECASE,
     )
-    matches = pattern.findall(predicted)
 
+    verified = 0
+    unverified = []
+    sentences = re.split(r"(?<=[.!?])\s+", predicted)
+    total_matches = 0
+
+    for sent in sentences:
+        sent_matches = pattern.findall(sent)
+        if not sent_matches:
+            continue
+        claim_tokens = [
+            w for w in re.findall(r"[a-z0-9]{4,}", sent.lower())
+            if w not in {"page", "pages", "from", "that", "this", "with", "according"}
+        ]
+        for raw_file, raw_page in sent_matches:
+            total_matches += 1
+            pair = (raw_file.strip().lower(), int(raw_page))
+            if pair not in valid_sources:
+                unverified.append(f"{raw_file.strip()} (Page {raw_page} — not in retrieved top-K)")
+            else:
+                src_txt = page_text_map.get(pair, "")
+                # If page text is available, check lexical overlap with the citing sentence
+                if src_txt and claim_tokens:
+                    overlap = sum(1 for t in claim_tokens if t in src_txt) / len(claim_tokens)
+                    if overlap < 0.15:
+                        unverified.append(f"{raw_file.strip()} (Page {raw_page} — low claim overlap)")
+                        continue
+                verified += 1
+
+    if total_matches == 0:
+        return {
+            "total_citations": 0,
+            "verified_citations": 0,
+            "unverified": [],
+            "is_valid": False,
+        }
+
+    return {
+        "total_citations": total_matches,
+        "verified_citations": verified,
+        "unverified": unverified,
+        "is_valid": verified == total_matches,
+    }
 
     if not matches:
         return {
