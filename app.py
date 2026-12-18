@@ -4,6 +4,7 @@ import time
 import re 
 import fitz  # PyMuPDF
 import chromadb
+import ntpath
 import streamlit as st
 from PIL import Image
 from dotenv import load_dotenv
@@ -215,6 +216,11 @@ if unindexed_pdfs:
             ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
         st.rerun()
 
+def resolve_image_path(stored_path: str) -> str:
+    """Resolve stored Windows or Linux image path dynamically relative to local IMG_DIR."""
+    filename = ntpath.basename(stored_path)
+    return os.path.join(IMG_DIR, filename)
+
 def ask_assistant(question, top_k=3, multimodal=True):
     q_emb = get_embedding(question)
     results = collection.query(query_embeddings=[q_emb], n_results=top_k)
@@ -233,8 +239,9 @@ def ask_assistant(question, top_k=3, multimodal=True):
     enriched_metas = []
     for text, meta in zip(retrieved_texts, retrieved_metas):
         prompt_parts.append(f"--- Source: {meta['source']} | Page {meta['page']} ---\n{text}\n")
-        if multimodal and os.path.exists(meta["image_path"]):
-            prompt_parts.append(Image.open(meta["image_path"]))
+        local_img = resolve_image_path(meta["image_path"])
+        if multimodal and os.path.exists(local_img):
+            prompt_parts.append(Image.open(local_img))
         enriched_metas.append({**meta, "text": text})
             
     response = call_with_retry(
@@ -420,8 +427,10 @@ for msg in st.session_state.messages:
                 for col, src in zip(cols, msg["sources"]):
                     with col:
                         st.caption(f"**{src['source']}** — Page {src['page']}")
-                        if os.path.exists(src["image_path"]):
-                            st.image(src["image_path"], use_container_width=True)
+                        local_img = resolve_image_path(src["image_path"])
+                        if os.path.exists(local_img):
+                            st.image(local_img, use_container_width=True)
+
 
 # Handle either typed input or clicked sample button
 user_input = st.chat_input("Ask any question across your study notes...")
@@ -458,8 +467,10 @@ if active_prompt:
                 for col, src in zip(cols, sources):
                     with col:
                         st.caption(f"**{src['source']}** — Page {src['page']}")
-                        if os.path.exists(src["image_path"]):
-                            st.image(src["image_path"], use_container_width=True)
+                        local_img = resolve_image_path(src["image_path"])
+                        if os.path.exists(local_img):
+                            st.image(local_img, use_container_width=True)
+
                             
     st.session_state.messages.append({
         "role": "assistant",
