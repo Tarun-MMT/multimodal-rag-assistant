@@ -201,19 +201,19 @@ def ingest_single_pdf(uploaded_file, dpi=150) -> bool:
 
 
 # Auto-index any unindexed PDFs in PDF_DIR without re-indexing existing ones
+# Non-blocking check for unindexed PDFs
 all_pdfs = sorted([f for f in os.listdir(PDF_DIR) if f.lower().endswith(".pdf")])
-if all_pdfs:
-    existing_meta = collection.get(include=["metadatas"])
-    indexed_sources = {
-        m["source"] for m in existing_meta.get("metadatas", []) if m and "source" in m
-    }
-    unindexed_pdfs = [f for f in all_pdfs if f not in indexed_sources]
-    if unindexed_pdfs:
-        with st.spinner(f"Indexing {len(unindexed_pdfs)} new PDF(s)..."):
-            for fname in unindexed_pdfs:
-                ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
+existing_meta = collection.get(include=["metadatas"]) if collection.count() > 0 else {"metadatas": []}
+indexed_sources = {
+    m["source"] for m in existing_meta.get("metadatas", []) if m and "source" in m
+}
+unindexed_pdfs = [f for f in all_pdfs if f not in indexed_sources]
+if unindexed_pdfs:
+    st.warning(f"{len(unindexed_pdfs)} unindexed PDF(s) found.")
+    if st.button("⚡ Index Pending PDFs", use_container_width=True):
+        for fname in unindexed_pdfs:
+            ingest_pdf_from_path(os.path.join(PDF_DIR, fname))
         st.rerun()
-
 
 def ask_assistant(question, top_k=3, multimodal=True):
     q_emb = get_embedding(question)
